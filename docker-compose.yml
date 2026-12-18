@@ -7,8 +7,19 @@ services:
     container_name: my-cloud-video-app
     restart: unless-stopped
     working_dir: /var/www/html
+    environment:
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: ${DB_DATABASE:-cloudvideo}
+      DB_USERNAME: ${DB_USERNAME:-cloudvideo}
+      DB_PASSWORD: ${DB_PASSWORD:-local_cloudvideo_password}
     volumes:
       - .:/var/www/html
+      - vendor_data:/var/www/html/vendor
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - cloud-video
 
@@ -26,24 +37,29 @@ services:
     networks:
       - cloud-video
 
-  mysql:
-    image: mysql:8.4
-    container_name: my-cloud-mysql
+  postgres:
+    image: postgres:17-alpine
+    container_name: my-cloud-postgres
     restart: unless-stopped
     environment:
-      MYSQL_DATABASE: video_app
-      MYSQL_USER: cloudvideo
-      MYSQL_PASSWORD: cloudvideo_password
-      MYSQL_ROOT_PASSWORD: root_password
+      POSTGRES_DB: ${DB_DATABASE:-cloudvideo}
+      POSTGRES_USER: ${DB_USERNAME:-cloudvideo}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-local_cloudvideo_password}
     ports:
-      - "3307:3306"
+      - "127.0.0.1:5433:5432"
     volumes:
-      - mysql_data:/var/lib/mysql
+      - postgres_data:/var/lib/postgresql/data
     networks:
       - cloud-video
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 networks:
   cloud-video:
 
 volumes:
-  mysql_data:
+  postgres_data:
+  vendor_data:
