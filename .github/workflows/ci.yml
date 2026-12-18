@@ -92,7 +92,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DEPLOY_COMMAND="set -e; cd '$DEPLOY_PATH'; git pull --ff-only origin main; composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader; php artisan migrate --force; php artisan optimize:clear; php artisan config:cache; php artisan view:cache; sudo systemctl reload nginx"
+          APP_COMMAND="set -e; cd $DEPLOY_PATH; git pull --ff-only origin main; composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader; php artisan migrate --force; php artisan optimize:clear; php artisan config:cache; php artisan view:cache"
+          DEPLOY_COMMAND="set -e; REPO_OWNER=\$(stat -c '%U' '$DEPLOY_PATH'); test \"\$REPO_OWNER\" != root; sudo -u \"\$REPO_OWNER\" -H bash -lc '$APP_COMMAND' && sudo systemctl reload nginx"
           PARAMETERS=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.argv[1]]}))' "$DEPLOY_COMMAND")
           COMMAND_ID=$(aws ssm send-command \
             --region "$AWS_REGION" \
