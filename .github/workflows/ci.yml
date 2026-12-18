@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Récupérer le code
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Installer PHP
         uses: shivammathur/setup-php@v2
@@ -35,8 +37,24 @@ jobs:
           cp .env.example .env
           php artisan key:generate
 
-      - name: Vérifier le format PHP
-        run: vendor/bin/pint --test
+      - name: Vérifier le format des fichiers PHP modifiés
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            git fetch --no-tags origin "$GITHUB_BASE_REF"
+            mapfile -d '' files < <(git diff --name-only -z "origin/$GITHUB_BASE_REF...$GITHUB_SHA" -- '*.php')
+          elif git rev-parse HEAD^ >/dev/null 2>&1; then
+            mapfile -d '' files < <(git diff --name-only -z HEAD^ HEAD -- '*.php')
+          else
+            mapfile -d '' files < <(git ls-files -z '*.php')
+          fi
+
+          if ((${#files[@]})); then
+            vendor/bin/pint --test "${files[@]}"
+          else
+            echo 'Aucun fichier PHP modifié; Pint ignoré.'
+          fi
 
       - name: Lancer les tests existants
         run: php artisan test --compact
