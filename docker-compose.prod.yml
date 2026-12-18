@@ -1,0 +1,25 @@
+services:
+  app:
+    image: 506813471246.dkr.ecr.eu-north-1.amazonaws.com/cloudvideo-api:${IMAGE_TAG:?IMAGE_TAG requis}
+    container_name: cloudvideo-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    expose:
+      - "9000"
+    networks:
+      - cloud-video
+
+  nginx:
+    image: 506813471246.dkr.ecr.eu-north-1.amazonaws.com/cloudvideo-api:nginx-${IMAGE_TAG:?IMAGE_TAG requis}
+    container_name: cloudvideo-nginx
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      - app
+    networks:
+      - cloud-video
+
+networks:
+  cloud-video:

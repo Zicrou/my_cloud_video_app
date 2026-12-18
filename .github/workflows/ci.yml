@@ -60,14 +60,22 @@ jobs:
         run: php artisan test --compact
 
   deploy:
-    name: Déployer sur EC2 via Systems Manager
+    name: Publier sur ECR et déployer sur EC2
     needs: checks
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-north-1' }}
+      ECR_REGISTRY: 506813471246.dkr.ecr.eu-north-1.amazonaws.com
+      ECR_REPOSITORY: cloudvideo-api
+      IMAGE_TAG: ${{ github.sha }}
     steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v5
+
       - name: Vérifier la configuration GitHub
         env:
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
@@ -82,19 +90,41 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'eu-north-1' }}
+          aws-region: ${{ env.AWS_REGION }}
 
-      - name: Déployer la version publiée
+      - name: Se connecter à ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Construire et publier les images
+        run: |
+          set -euo pipefail
+
+          docker build \
+            --file Dockerfile \
+            --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            .
+
+          docker build \
+            --file Dockerfile.nginx \
+            --tag "$ECR_REGISTRY/$ECR_REPOSITORY:nginx-$IMAGE_TAG" \
+            .
+
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:nginx-$IMAGE_TAG"
+
+      - name: Déployer les images sur EC2 via Systems Manager
         env:
-          AWS_REGION: ${{ vars.AWS_REGION || 'eu-north-1' }}
           EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
         shell: bash
         run: |
           set -euo pipefail
-          APP_COMMAND="set -e; cd $DEPLOY_PATH; git pull --ff-only origin main; composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader; php artisan migrate --force; php artisan optimize:clear; php artisan config:cache; php artisan view:cache"
-          DEPLOY_COMMAND="set -e; REPO_OWNER=\$(stat -c '%U' '$DEPLOY_PATH'); test \"\$REPO_OWNER\" != root; sudo -u \"\$REPO_OWNER\" -H bash -lc '$APP_COMMAND' && sudo systemctl reload nginx"
-          PARAMETERS=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.argv[1]]}))' "$DEPLOY_COMMAND")
+
+          APP_COMMAND="set -euo pipefail; cd '$DEPLOY_PATH'; git pull --ff-only origin main; docker compose version; aws ecr get-login-password --region '$AWS_REGION' | docker login --username AWS --password-stdin '$ECR_REGISTRY'; IMAGE_TAG='$IMAGE_TAG' docker compose -f docker-compose.prod.yml pull; IMAGE_TAG='$IMAGE_TAG' docker compose -f docker-compose.prod.yml up -d; IMAGE_TAG='$IMAGE_TAG' docker compose -f docker-compose.prod.yml exec -T app php artisan migrate --force; IMAGE_TAG='$IMAGE_TAG' docker compose -f docker-compose.prod.yml exec -T app php artisan optimize:clear; IMAGE_TAG='$IMAGE_TAG' docker compose -f docker-compose.prod.yml exec -T app php artisan config:cache; IMAGE_TAG='$IMAGE_TAG' docker compose -f docker-compose.prod.yml exec -T app php artisan view:cache; for attempt in \\$(seq 1 30); do if curl --fail --silent http://127.0.0.1:8080/api/videos >/dev/null; then exit 0; fi; sleep 2; done; curl --fail --show-error http://127.0.0.1:8080/api/videos"
+
+          PARAMETERS=$(python3 -c 'import json,sys; print(json.dumps({"commands":[sys.argv[1]]}))' "$APP_COMMAND")
+
           COMMAND_ID=$(aws ssm send-command \
             --region "$AWS_REGION" \
             --instance-ids "$EC2_INSTANCE_ID" \
@@ -102,7 +132,8 @@ jobs:
             --parameters "$PARAMETERS" \
             --query 'Command.CommandId' \
             --output text)
-          echo "Commande de déploiement SSM : $COMMAND_ID"
+
+          echo "Commande SSM : $COMMAND_ID"
 
           for attempt in $(seq 1 60); do
             STATUS=$(aws ssm get-command-invocation \
@@ -111,14 +142,25 @@ jobs:
               --instance-id "$EC2_INSTANCE_ID" \
               --query 'Status' \
               --output text 2>/dev/null || true)
+
             case "$STATUS" in
-              Success) echo 'Déploiement terminé.'; exit 0 ;;
+              Success)
+                echo 'Images déployées ; API joignable sur le port local 8080.'
+                exit 0
+                ;;
               Failed|TimedOut|Cancelled|Cancelling)
-                aws ssm get-command-invocation --region "$AWS_REGION" --command-id "$COMMAND_ID" --instance-id "$EC2_INSTANCE_ID" --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' --output json
+                aws ssm get-command-invocation \
+                  --region "$AWS_REGION" \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$EC2_INSTANCE_ID" \
+                  --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+                  --output json
                 exit 1
                 ;;
             esac
+
             sleep 5
           done
+
           echo 'Délai dépassé en attendant la commande SSM.'
           exit 1

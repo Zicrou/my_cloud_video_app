@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y \
     unzip \
     curl \
     libzip-dev \
+    libpq-dev \
     libpng-dev \
     libjpeg-dev \
     libfreetype6-dev \
@@ -14,7 +15,7 @@ RUN apt-get update && apt-get install -y \
         --with-freetype \
         --with-jpeg \
     && docker-php-ext-install \
-        pdo_mysql \
+        pdo_pgsql \
         mbstring \
         exif \
         pcntl \
